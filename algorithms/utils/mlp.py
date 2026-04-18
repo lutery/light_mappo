@@ -41,6 +41,7 @@ class MLPBase(nn.Module):
 
         obs_dim = obs_shape[0]
 
+        # MLP多了一个层归一化
         if self._use_feature_normalization:
             self.feature_norm = nn.LayerNorm(obs_dim)
 

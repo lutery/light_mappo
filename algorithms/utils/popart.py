@@ -7,6 +7,10 @@ import torch.nn.functional as F
 class PopArt(torch.nn.Module):
     
     def __init__(self, input_shape, output_shape, norm_axes=1, beta=0.99999, epsilon=1e-5, device=torch.device("cpu")):
+        '''
+        todo 这个事干嘛的？作用？
+        
+        '''
         
         super(PopArt, self).__init__()
 
@@ -39,10 +43,12 @@ class PopArt(torch.nn.Module):
         self.debiasing_term.zero_()
 
     def forward(self, input_vector):
+        # 将输入转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回
         if type(input_vector) == np.ndarray:
             input_vector = torch.from_numpy(input_vector)
         input_vector = input_vector.to(**self.tpdv)
 
+        # 看来是手动实现Linear层的前向传播，输入是一个特征向量，输出是一个标量，即值函数的预测值。 shape 是（batch_size, 1）
         return F.linear(input_vector, self.weight, self.bias)
     
     @torch.no_grad()

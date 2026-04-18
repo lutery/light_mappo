@@ -5,10 +5,10 @@ import torch.nn as nn
 class ACTLayer(nn.Module):
     """
     MLP Module to compute actions.
-    :param action_space: (gym.Space) action space.
-    :param inputs_dim: (int) dimension of network input.
-    :param use_orthogonal: (bool) whether to use orthogonal initialization.
-    :param gain: (float) gain of the output layer of the network.
+    :param action_space: (gym.Space) action space. 根据动作空间的类型选择使用不同的输出层。
+    :param inputs_dim: (int) dimension of network input. 输入是特征向量的维度。
+    :param use_orthogonal: (bool) whether to use orthogonal initialization. 是否使用正交初始化。
+    :param gain: (float) gain of the output layer of the network. 输出层的增益。
     """
     def __init__(self, action_space, inputs_dim, use_orthogonal, gain):
         super(ACTLayer, self).__init__()
@@ -43,45 +43,46 @@ class ACTLayer(nn.Module):
     def forward(self, x, available_actions=None, deterministic=False):
         """
         Compute actions and action logprobs from given input.
-        :param x: (torch.Tensor) input to network.
-        :param available_actions: (torch.Tensor) denotes which actions are available to agent
+        :param x: (torch.Tensor) input to network. 输入是特征向量。 shape是（batch_size, feature_dim）
+        :param available_actions: (torch.Tensor) denotes which actions are available to agent todo 看起来是限制动作空间的，todo
                                   (if None, all actions available)
-        :param deterministic: (bool) whether to sample from action distribution or return the mode.
+        :param deterministic: (bool) whether to sample from action distribution or return the mode. 是否使用确定性动作（取最大概率的动作）还是采样动作
 
         :return actions: (torch.Tensor) actions to take.
         :return action_log_probs: (torch.Tensor) log probabilities of taken actions.
         """
-        if self.mixed_action:
+        if self.mixed_action: # 针对混合动作空间
             actions = []
             action_log_probs = []
-            for action_out in self.action_outs:
+            for action_out in self.action_outs: # 根据上面的定义，分别预测连续动作和离散动作的分布，然后根据是否使用确定性动作来选择动作，最后计算选择的动作的log概率，并把它们拼接起来返回。
                 action_logit = action_out(x)
                 action = action_logit.mode() if deterministic else action_logit.sample()
                 action_log_prob = action_logit.log_probs(action)
                 actions.append(action.float())
                 action_log_probs.append(action_log_prob)
 
-            actions = torch.cat(actions, -1)
+            actions = torch.cat(actions, -1) # 将连续动作和离散动作拼接起来，得到一个形状为（batch_size, action_dim）的张量，其中action_dim是连续动作和离散动作的维度之和。
             action_log_probs = torch.sum(torch.cat(action_log_probs, -1), -1, keepdim=True)
 
-        elif self.multi_discrete:
+        elif self.multi_discrete: # 针对多离散动作空间
             actions = []
             action_log_probs = []
             for action_out in self.action_outs:
                 action_logit = action_out(x)
-                action = action_logit.mode() if deterministic else action_logit.sample()
+                action = action_logit.mode() if deterministic else action_logit.sample() 
                 action_log_prob = action_logit.log_probs(action)
                 actions.append(action)
                 action_log_probs.append(action_log_prob)
 
-            actions = torch.cat(actions, -1)
+            actions = torch.cat(actions, -1) # 将多个离散动作拼接起来，得到一个形状为（batch_size, action_dim）的张量，其中action_dim是所有离散动作的维度之和。
             action_log_probs = torch.cat(action_log_probs, -1)
         elif self.continuous_action:
             # actions = []
             # action_log_probs = []
             action_logit = self.action_out(x)
+            # 对于连续动作来说，确定性动作就是取均值，而不是采样，所以直接返回均值即可。对于离散动作来说，确定性动作就是取最大概率的动作，所以需要调用mode()方法来获取最大概率的动作。最后计算选择的动作的log概率，并把它们拼接起来返回。
             actions = action_logit.mode() if deterministic else action_logit.sample()
-            action_log_probs = action_logit.log_probs(actions)
+            action_log_probs = action_logit.log_probs(actions) # 计算得到的动作的log概率，shape是（batch_size, 1）。对于连续动作来说，action_logit.log_probs(actions)返回的是一个形状为（batch_size, action_dim）的张量，其中action_dim是连续动作的维度，所以需要把它们沿着最后一个维度求和，得到一个形状为（batch_size, 1）的张量，这样就可以和离散动作的log概率的形状匹配了。对于离散动作来说，action_logit.log_probs(actions)返回的就是一个形状为（batch_size, 1）的张量，所以不需要再进行求和了。
             # actions.append(action.float())
             # action_log_probs.append(action_log_prob)
             # actions = torch.cat(actions, -1)
@@ -91,6 +92,7 @@ class ACTLayer(nn.Module):
             actions = action_logits.mode() if deterministic else action_logits.sample() 
             action_log_probs = action_logits.log_probs(actions)
         
+        # 返回预测的动作以及对应的log概率，动作的形状是（batch_size, action_dim），log概率的形状是（batch_size, 1）。对于离散动作来说，action_dim就是离散动作的维度；对于连续动作来说，action_dim就是连续动作的维度；对于混合动作来说，action_dim就是连续动作和离散动作的维度之和。
         return actions, action_log_probs
 
     def get_probs(self, x, available_actions=None):

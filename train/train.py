@@ -80,6 +80,7 @@ def main(args):
     parser = get_config()
     all_args = parse_args(args, parser)
 
+    # todo 两个算法都看看
     if all_args.algorithm_name == "rmappo":
         assert all_args.use_recurrent_policy or all_args.use_naive_recurrent_policy, "check recurrent policy!"
     elif all_args.algorithm_name == "mappo":
@@ -168,6 +169,7 @@ def main(args):
     else:
         from runner.separated.env_runner import EnvRunner as Runner
 
+    # 这里开始才是真正的训练过程，之前都是一些准备工作。
     runner = Runner(config)
     runner.run()
 

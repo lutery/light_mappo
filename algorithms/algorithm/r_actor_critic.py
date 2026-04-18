@@ -19,6 +19,7 @@ from utils.util import get_shape_from_obs_space
 class R_Actor(nn.Module):
     """
     Actor network class for MAPPO. Outputs actions given observations.
+    动作网络类，输入是观察，输出是动作。
     :param args: (argparse.Namespace) arguments containing relevant model information.
     :param obs_space: (gym.Space) observation space.
     :param action_space: (gym.Space) action space.
@@ -38,11 +39,13 @@ class R_Actor(nn.Module):
 
         obs_shape = get_shape_from_obs_space(obs_space)
         base = CNNBase if len(obs_shape) == 3 else MLPBase
-        self.base = base(args, obs_shape)
+        self.base = base(args, obs_shape) # 特征提取层是公共的，输入是观察，输出是一个特征向量。根据输入的观察空间的形状选择使用CNN还是MLP来提取特征。
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            # 如果使用了循环神经网络，那么在特征提取层之后会有一个RNN层，用于处理时间序列数据。输入是特征向量，输出也是特征向量，但考虑了时间维度的信息。
             self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
 
+        # 特征提取完了之后就是动作输出层了，输入是特征向量，输出是动作。根据动作空间的类型选择使用不同的输出层。
         self.act = ACTLayer(action_space, self.hidden_size, self._use_orthogonal, self._gain)
 
         self.to(device)
@@ -50,30 +53,33 @@ class R_Actor(nn.Module):
     def forward(self, obs, rnn_states, masks, available_actions=None, deterministic=False):
         """
         Compute actions from the given inputs.
-        :param obs: (np.ndarray / torch.Tensor) observation inputs into network.
-        :param rnn_states: (np.ndarray / torch.Tensor) if RNN network, hidden states for RNN.
-        :param masks: (np.ndarray / torch.Tensor) mask tensor denoting if hidden states should be reinitialized to zeros.
+        :param obs: (np.ndarray / torch.Tensor) observation inputs into network. 环境观察
+        :param rnn_states: (np.ndarray / torch.Tensor) if RNN network, hidden states for RNN. RNN网络的隐藏状态
+        :param masks: (np.ndarray / torch.Tensor) mask tensor denoting if hidden states should be reinitialized to zeros. 用于标记哪些状态需要重置RNN的隐藏状态
         :param available_actions: (np.ndarray / torch.Tensor) denotes which actions are available to agent
-                                                              (if None, all actions available)
-        :param deterministic: (bool) whether to sample from action distribution or return the mode.
+                                                              (if None, all actions available) todo 可用动作的标记
+        :param deterministic: (bool) whether to sample from action distribution or return the mode. 是否使用确定性动作（取最大概率的动作）还是采样动作
 
-        :return actions: (torch.Tensor) actions to take.
-        :return action_log_probs: (torch.Tensor) log probabilities of taken actions.
-        :return rnn_states: (torch.Tensor) updated RNN hidden states.
+        :return actions: (torch.Tensor) actions to take. 要执行的动作
+        :return action_log_probs: (torch.Tensor) log probabilities of taken actions. 选择的动作的log概率
+        :return rnn_states: (torch.Tensor) updated RNN hidden states. 更新后的RNN隐藏状态
         """
-        obs = check(obs).to(**self.tpdv)
-        rnn_states = check(rnn_states).to(**self.tpdv)
-        masks = check(masks).to(**self.tpdv)
+        obs = check(obs).to(**self.tpdv) # 将输入的观察转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回，并将其移动到指定的设备上（cpu/gpu）。
+        rnn_states = check(rnn_states).to(**self.tpdv) # 将RNN隐藏状态转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回，并将其移动到指定的设备上（cpu/gpu）。
+        masks = check(masks).to(**self.tpdv) # 将mask转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回，并将其移动到指定的设备上（cpu/gpu）。
         if available_actions is not None:
-            available_actions = check(available_actions).to(**self.tpdv)
+            available_actions = check(available_actions).to(**self.tpdv) # 将可用动作标记转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回，并将其移动到指定的设备上（cpu/gpu）。
 
-        actor_features = self.base(obs)
+        actor_features = self.base(obs) # 先通过特征提取层提取特征，输入是观察，输出是一个特征向量。 shape 是（batch_size, hidden_size）
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
             actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
 
+        # 根据提取的特征通过动作输出层得到动作的分布，然后根据是否使用确定性动作来选择动作，最后计算选择的动作的log概率，并把它们返回。动作的形状是（batch_size, action_dim），log概率的形状是（batch_size, 1）。对于离散动作来说，action_dim就是离散动作的维度；对于连续动作来说，action_dim就是连续动作的维度；对于混合动作来说，action_dim就是连续动作和离散动作的维度之和。
         actions, action_log_probs = self.act(actor_features, available_actions, deterministic)
 
+        # 返回预测的动作以及对应的log概率，动作的形状是（batch_size, action_dim），log概率的形状是（batch_size, 1）。对于离散动作来说，action_dim就是离散动作的维度；对于连续动作来说，action_dim就是连续动作的维度；对于混合动作来说，action_dim就是连续动作和离散动作的维度之和。
+        # rnn_states 是更新后的RNN隐藏状态，形状是（batch_size, num_layers, hidden_size），其中num_layers是RNN的层数，hidden_size是RNN隐藏状态的维度。
         return actions, action_log_probs, rnn_states
 
     def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
@@ -118,9 +124,10 @@ class R_Critic(nn.Module):
     """
     Critic network class for MAPPO. Outputs value function predictions given centralized input (MAPPO) or
                             local observations (IPPO).
-    :param args: (argparse.Namespace) arguments containing relevant model information.
-    :param cent_obs_space: (gym.Space) (centralized) observation space.
-    :param device: (torch.device) specifies the device to run on (cpu/gpu).
+        值函数网络类，输入是集中式的观察，输出是值函数预测。
+    :param args: (argparse.Namespace) arguments containing relevant model information. 包含相关模型信息的参数。
+    :param cent_obs_space: (gym.Space) (centralized) observation space. 集中式观察空间。
+    :param device: (torch.device) specifies the device to run on (cpu/gpu). 指定运行设备（cpu/gpu）。
     """
     def __init__(self, args, cent_obs_space, device=torch.device("cpu")):
         super(R_Critic, self).__init__()
@@ -133,6 +140,7 @@ class R_Critic(nn.Module):
         self.tpdv = dict(dtype=torch.float32, device=device)
         init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][self._use_orthogonal]
 
+        # 这里基本和动作网络一样，都是先特征提取层，然后是RNN层，最后是输出层。不同的是输入是集中式的观察，输出是值函数预测。
         cent_obs_shape = get_shape_from_obs_space(cent_obs_space)
         base = CNNBase if len(cent_obs_shape) == 3 else MLPBase
         self.base = base(args, cent_obs_shape)
@@ -144,6 +152,7 @@ class R_Critic(nn.Module):
             return init(m, init_method, lambda x: nn.init.constant_(x, 0))
 
         if self._use_popart:
+            # todo 这个PopArt是干啥的
             self.v_out = init_(PopArt(self.hidden_size, 1, device=device))
         else:
             self.v_out = init_(nn.Linear(self.hidden_size, 1))
@@ -164,9 +173,11 @@ class R_Critic(nn.Module):
         rnn_states = check(rnn_states).to(**self.tpdv)
         masks = check(masks).to(**self.tpdv)
 
-        critic_features = self.base(cent_obs)
+        critic_features = self.base(cent_obs) # 先通过特征提取层提取特征，输入是集中式的观察，输出是一个特征向量。 shape 是（batch_size, hidden_size）
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            # 如果使用了循环神经网络，那么在特征提取层之后会有一个RNN层，用于处理时间序列数据。输入是特征向量，输出也是特征向量，但考虑了时间维度的信息。
             critic_features, rnn_states = self.rnn(critic_features, rnn_states, masks)
-        values = self.v_out(critic_features)
+        values = self.v_out(critic_features) # 预测值函数值，输入是特征向量，输出是一个标量，即值函数的预测值。 shape 是（batch_size, 1）
 
+        # 根据状态预测值函数值以及更新值函数网络的RNN状态
         return values, rnn_states

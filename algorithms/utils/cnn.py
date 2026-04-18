@@ -10,11 +10,20 @@ class Flatten(nn.Module):
 
 class CNNLayer(nn.Module):
     def __init__(self, obs_shape, hidden_size, use_orthogonal, use_ReLU, kernel_size=3, stride=1):
+        '''
+        CNN层，输入是一个图像，输出是一个特征向量。卷积层的参数包括卷积核的大小、步长、是否使用ReLU激活函数、是否使用正交初始化等。
+        :param obs_shape: (tuple) observation space shape.
+        :param hidden_size: (int) hidden size of the output feature vector.
+        :param use_orthogonal: (bool) whether to use orthogonal initialization.
+        :param use_ReLU: (bool) whether to use ReLU activation function.
+        :param kernel_size: (int) size of the convolutional kernel.
+        :param stride: (int) stride of the convolution.
+        '''
         super(CNNLayer, self).__init__()
 
-        active_func = [nn.Tanh(), nn.ReLU()][use_ReLU]
-        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][use_orthogonal]
-        gain = nn.init.calculate_gain(['tanh', 'relu'][use_ReLU])
+        active_func = [nn.Tanh(), nn.ReLU()][use_ReLU] # 利用boolean值选择激活函数，因为False对应0，True对应1，所以可以直接用布尔值作为索引来选择激活函数。
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][use_orthogonal] # 同样利用boolean值选择初始化方法。
+        gain = nn.init.calculate_gain(['tanh', 'relu'][use_ReLU]) # 计算激活函数的增益值，tanh和relu对应不同的增益值，这里根据use_ReLU的值选择对应的增益值。
 
         def init_(m):
             return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=gain)
@@ -38,7 +47,7 @@ class CNNLayer(nn.Module):
             init_(nn.Linear(hidden_size, hidden_size)), active_func)
 
     def forward(self, x):
-        x = x / 255.0
+        x = x / 255.0 # 输入的图像数据通常是0-255的整数值，将其归一化到0-1之间可以提高训练的稳定性和效率。
         x = self.cnn(x)
         return x
 

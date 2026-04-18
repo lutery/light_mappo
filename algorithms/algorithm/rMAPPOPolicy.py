@@ -13,6 +13,7 @@ from utils.util import update_linear_schedule
 class RMAPPOPolicy:
     """
     MAPPO Policy  class. Wraps actor and critic networks to compute actions and value function predictions.
+    当前的Policy类是一个包装类，包含了actor和critic网络，并提供了接口来计算动作和价值函数预测。它还包含了学习率衰减的方法。
 
     :param args: (argparse.Namespace) arguments containing relevant model and policy information.
     :param obs_space: (gym.Space) observation space.
@@ -46,9 +47,10 @@ class RMAPPOPolicy:
     def lr_decay(self, episode, episodes):
         """
         Decay the actor and critic learning rates.
-        :param episode: (int) current training episode.
-        :param episodes: (int) total number of training episodes.
+        :param episode: (int) current training episode. 当前的训练轮数
+        :param episodes: (int) total number of training episodes. 总训练轮数
         """
+        # 这里面的公式可以替换为pytorch的自带的吧？
         update_linear_schedule(self.actor_optimizer, episode, episodes, self.lr)
         update_linear_schedule(self.critic_optimizer, episode, episodes, self.critic_lr)
 
@@ -56,28 +58,32 @@ class RMAPPOPolicy:
                     deterministic=False):
         """
         Compute actions and value function predictions for the given inputs.
-        :param cent_obs (np.ndarray): centralized input to the critic.
-        :param obs (np.ndarray): local agent inputs to the actor.
-        :param rnn_states_actor: (np.ndarray) if actor is RNN, RNN states for actor.
-        :param rnn_states_critic: (np.ndarray) if critic is RNN, RNN states for critic.
-        :param masks: (np.ndarray) denotes points at which RNN states should be reset.
+        :param cent_obs (np.ndarray): centralized input to the critic. todo 这个cent_obs是啥状态？ 这个大概率和obs一致，只是分开使用
+        :param obs (np.ndarray): local agent inputs to the actor. 环境观察
+        :param rnn_states_actor: (np.ndarray) if actor is RNN, RNN states for actor. 动作网络的隐藏状态
+        :param rnn_states_critic: (np.ndarray) if critic is RNN, RNN states for critic. 值函数网络的隐藏状态
+        :param masks: (np.ndarray) denotes points at which RNN states should be reset. todo 这个mask是啥？应该是用来标记哪些状态需要重置RNN的隐藏状态的吧？
         :param available_actions: (np.ndarray) denotes which actions are available to agent
-                                  (if None, all actions available)
-        :param deterministic: (bool) whether the action should be mode of distribution or should be sampled.
+                                  (if None, all actions available) todo 这个是做什么的？
+        :param deterministic: (bool) whether the action should be mode of distribution or should be sampled. 用来决定动作的采样还是取最大概率的动作。
 
-        :return values: (torch.Tensor) value function predictions.
-        :return actions: (torch.Tensor) actions to take.
-        :return action_log_probs: (torch.Tensor) log probabilities of chosen actions.
-        :return rnn_states_actor: (torch.Tensor) updated actor network RNN states.
-        :return rnn_states_critic: (torch.Tensor) updated critic network RNN states.
+        :return values: (torch.Tensor) value function predictions. 预测的值函数值
+        :return actions: (torch.Tensor) actions to take. 要执行的动作
+        :return action_log_probs: (torch.Tensor) log probabilities of chosen actions. 选择的动作的log概率
+        :return rnn_states_actor: (torch.Tensor) updated actor network RNN states. 更新后的动作网络的RNN状态
+        :return rnn_states_critic: (torch.Tensor) updated critic network RNN states. 更新后的值函数网络的RNN状态
         """
+        # 根据状态预测动作以及更新动作网络的RNN状态
         actions, action_log_probs, rnn_states_actor = self.actor(obs,
                                                                  rnn_states_actor,
                                                                  masks,
                                                                  available_actions,
                                                                  deterministic)
 
+        # 根据状态预测值函数值以及更新值函数网络的RNN状态
         values, rnn_states_critic = self.critic(cent_obs, rnn_states_critic, masks)
+
+        # 返回预测的价值、返回预测的动作以及对应的log概率，以及更新后的动作网络的RNN状态和更新后的值函数网络的RNN状态
         return values, actions, action_log_probs, rnn_states_actor, rnn_states_critic
 
     def get_values(self, cent_obs, rnn_states_critic, masks):

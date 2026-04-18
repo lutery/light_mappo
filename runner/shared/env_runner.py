@@ -14,6 +14,7 @@ from runner.shared.base_runner import Runner
 
 
 def _t2n(x):
+    # 将输入转换为numpy数组，如果输入是torch.Tensor则先转换为CPU上的numpy数组，如果输入已经是numpy数组则直接返回
     return x.detach().cpu().numpy()
 
 
@@ -24,16 +25,17 @@ class EnvRunner(Runner):
         super(EnvRunner, self).__init__(config)
 
     def run(self):
+        # todo 后续补齐另一个的注释
         self.warmup()
 
-        start = time.time()
-        episodes = int(self.num_env_steps) // self.episode_length // self.n_rollout_threads
+        start = time.time() # 记录开始时间
+        episodes = int(self.num_env_steps) // self.episode_length // self.n_rollout_threads # 计算总的训练轮数，num_env_steps是总的环境交互步数，episode_length是每轮的步数，n_rollout_threads是并行环境的数量。通过这个计算可以知道需要训练多少轮才能达到指定的环境交互步数。
 
         for episode in range(episodes):
             if self.use_linear_lr_decay:
                 self.trainer.policy.lr_decay(episode, episodes)
 
-            for step in range(self.episode_length):
+            for step in range(self.episode_length): # 开始一个生命周期的交互，step是当前生命周期中的步数，episode_length是每个生命周期的总步数。
                 # Sample actions
                 (
                     values,
@@ -59,7 +61,7 @@ class EnvRunner(Runner):
                     rnn_states_critic,
                 )
 
-                # insert data into buffer
+                # insert data into buffer 将采集的动作以及对应的状态、奖励、done标志等信息插入到训练缓冲区中，以便后续计算回报和更新网络。
                 self.insert(data)
 
             # compute return and update network
@@ -126,7 +128,7 @@ class EnvRunner(Runner):
 
     @torch.no_grad()
     def collect(self, step):
-        self.trainer.prep_rollout()
+        self.trainer.prep_rollout() # 这里仅仅是把actor和critic网络切换到eval模式
         (
             value,
             action,
@@ -140,8 +142,9 @@ class EnvRunner(Runner):
             np.concatenate(self.buffer.rnn_states_critic[step]),
             np.concatenate(self.buffer.masks[step]),
         )
-        # [self.envs, agents, dim]
-        values = np.array(np.split(_t2n(value), self.n_rollout_threads))  # [env_num, agent_num, 1]
+        # [self.envs, agents, dim] _t2n 将torch转换为numpy
+        # todo 为啥要切？
+        values = np.array(np.split(_t2n(value), self.n_rollout_threads))  # [env_num, agent_num, 1] 这里应该是将值函数的预测值按照环境数量进行分割，得到一个形状为[env_num, agent_num, 1]的数组，其中env_num是并行环境的数量，agent_num是每个环境中的智能体数量，1是值函数预测值的维度。
         actions = np.array(np.split(_t2n(action), self.n_rollout_threads))  # [env_num, agent_num, action_dim]
         action_log_probs = np.array(
             np.split(_t2n(action_log_prob), self.n_rollout_threads)
@@ -152,8 +155,9 @@ class EnvRunner(Runner):
         rnn_states_critic = np.array(
             np.split(_t2n(rnn_states_critic), self.n_rollout_threads)
         )  # [env_num, agent_num, 1, hidden_size]
-        # rearrange action
-        if self.envs.action_space[0].__class__.__name__ == "MultiDiscrete":
+        # rearrange action todo 这里后面再看
+        # 这里主要和算法没关系，主要是组合动作
+        if self.envs.action_space[0].__class__.__name__ == "MultiDiscrete": # 针对多个离散动作
             for i in range(self.envs.action_space[0].shape):
                 uc_actions_env = np.eye(self.envs.action_space[0].high[i] + 1)[actions[:, :, i]]
                 if i == 0:
@@ -191,6 +195,8 @@ class EnvRunner(Runner):
             rnn_states_critic,
         ) = data
 
+        # 这里就是将已经结束的游戏RNN状态设置为0
+        # 通过用ones == True 来提取出已经结束的游戏的索引，然后将这些索引对应的RNN状态重置为0。这样做是为了在下一个生命周期开始时，已经结束的游戏的RNN状态不会对新的游戏产生影响。
         rnn_states[dones == True] = np.zeros(
             ((dones == True).sum(), self.recurrent_N, self.hidden_size),
             dtype=np.float32,
@@ -199,13 +205,20 @@ class EnvRunner(Runner):
             ((dones == True).sum(), *self.buffer.rnn_states_critic.shape[3:]),
             dtype=np.float32,
         )
+
+        # 构建mask，mask的作用是标记哪些状态需要重置RNN的隐藏状态。对于已经结束的游戏，mask的值为0；对于没有结束的游戏，mask的值为1。这样在计算回报和更新网络时，就可以根据mask来决定是否需要重置RNN的隐藏状态。
         masks = np.ones((self.n_rollout_threads, self.num_agents, 1), dtype=np.float32)
         masks[dones == True] = np.zeros(((dones == True).sum(), 1), dtype=np.float32)
 
+        # todo 具体看训练的时候是怎么用的，后续再补充注释，他在哪里展示出了多个agents？
+        # 这个shard_obs主要是给critic网络使用的，如果使用了集中式观察，那么就会将所有智能体的观察结果拼接到一起；否则的话，share_obs就是obs，也就是每个智能体只能获得自己的观察结果。share_obs的形状是[env_num, agent_num, obs_dim]。
         if self.use_centralized_V:
+            # 这里是mppo的关键所在，如果使用了集中式观察，那么就会将所有智能体的观察结果拼接到一起
             share_obs = obs.reshape(self.n_rollout_threads, -1)
+            # 然后再将拼接后的集中式观察复制num_agents份，形成一个形状为[env_num, agent_num, agent_num * obs_dim]的数组，其中env_num是并行环境的数量，agent_num是每个环境中的智能体数量，agent_num * obs_dim是集中式观察的维度。这样每个智能体都可以获得所有智能体的观察结果。
             share_obs = np.expand_dims(share_obs, 1).repeat(self.num_agents, axis=1)
         else:
+            # 否则的话，share_obs就是obs，也就是每个智能体只能获得自己的观察结果。share_obs的形状是[env_num, agent_num, obs_dim]。
             share_obs = obs
 
         self.buffer.insert(

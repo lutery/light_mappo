@@ -31,6 +31,7 @@ class FixedCategorical(torch.distributions.Categorical):
 # Normal
 class FixedNormal(torch.distributions.Normal):
     def log_probs(self, actions):
+        # 这里具体看md文档
         return super().log_prob(actions).sum(-1, keepdim=True)
 
     def entrop(self):
@@ -69,6 +70,9 @@ class Categorical(nn.Module):
 
 
 class DiagGaussian(nn.Module):
+    '''
+    这是一个根据输入的特征向量，输出一个高斯分布的类。输入的特征向量经过一个线性层得到动作的均值，然后通过一个AddBias层得到动作的标准差。最后返回一个FixedNormal分布对象。
+    '''
     def __init__(self, num_inputs, num_outputs, use_orthogonal=True, gain=0.01):
         super(DiagGaussian, self).__init__()
 

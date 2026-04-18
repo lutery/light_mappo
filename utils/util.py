@@ -16,6 +16,7 @@ def get_gard_norm(it):
 
 def update_linear_schedule(optimizer, epoch, total_num_epochs, initial_lr):
     """Decreases the learning rate linearly"""
+    # 初始学习率 - （初始学习率 * （当前训练轮数 / 总训练轮数））
     lr = initial_lr - (initial_lr * (epoch / float(total_num_epochs)))
     for param_group in optimizer.param_groups:
         param_group['lr'] = lr

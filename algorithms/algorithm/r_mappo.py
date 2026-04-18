@@ -16,6 +16,7 @@ from algorithms.utils.util import check
 class RMAPPO():
     """
     Trainer class for MAPPO to update policies.
+    针对MAPPO的训练类，用于更新策略。
     :param args: (argparse.Namespace) arguments containing relevant model, policy, and env information.
     :param policy: (R_MAPPO_Policy) policy to update.
     :param device: (torch.device) specifies the device to run on (cpu/gpu).

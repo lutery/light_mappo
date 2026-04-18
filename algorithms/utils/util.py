@@ -13,5 +13,6 @@ def get_clones(module, N):
     return nn.ModuleList([copy.deepcopy(module) for i in range(N)])
 
 def check(input):
+    # 将输入转换为torch.Tensor，如果输入已经是torch.Tensor则直接返回
     output = torch.from_numpy(input) if type(input) == np.ndarray else input
     return output
