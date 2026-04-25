@@ -36,7 +36,7 @@ class EnvRunner(Runner):
                 self.trainer.policy.lr_decay(episode, episodes)
 
             for step in range(self.episode_length): # 开始一个生命周期的交互，step是当前生命周期中的步数，episode_length是每个生命周期的总步数。
-                # Sample actions
+                # Sample actions 这里是根据步数，后去当前步对应的obs，然后送入网络预测动作
                 (
                     values,
                     actions,
@@ -64,8 +64,8 @@ class EnvRunner(Runner):
                 # insert data into buffer 将采集的动作以及对应的状态、奖励、done标志等信息插入到训练缓冲区中，以便后续计算回报和更新网络。
                 self.insert(data)
 
-            # compute return and update network
-            self.compute()
+            # compute return and update network 利用神经网络更新和计算回报return
+            self.compute() 
             train_infos = self.train()
 
             # post process

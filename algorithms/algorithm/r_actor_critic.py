@@ -31,7 +31,7 @@ class R_Actor(nn.Module):
 
         self._gain = args.gain
         self._use_orthogonal = args.use_orthogonal
-        self._use_policy_active_masks = args.use_policy_active_masks
+        self._use_policy_active_masks = args.use_policy_active_masks # todo 这个是在干啥？
         self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
         self._use_recurrent_policy = args.use_recurrent_policy
         self._recurrent_N = args.recurrent_N
@@ -85,17 +85,18 @@ class R_Actor(nn.Module):
     def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
         """
         Compute log probability and entropy of given actions.
-        :param obs: (torch.Tensor) observation inputs into network.
-        :param action: (torch.Tensor) actions whose entropy and log probability to evaluate.
-        :param rnn_states: (torch.Tensor) if RNN network, hidden states for RNN.
-        :param masks: (torch.Tensor) mask tensor denoting if hidden states should be reinitialized to zeros.
-        :param available_actions: (torch.Tensor) denotes which actions are available to agent
-                                                              (if None, all actions available)
-        :param active_masks: (torch.Tensor) denotes whether an agent is active or dead.
+        :param obs: (torch.Tensor) observation inputs into network. 动作网络的obs
+        :param action: (torch.Tensor) actions whose entropy and log probability to evaluate. 真实环境交互选择的动作
+        :param rnn_states: (torch.Tensor) if RNN network, hidden states for RNN. 如果有RNN网络则需要传入RNN网络的状态
+        :param masks: (torch.Tensor) mask tensor denoting if hidden states should be reinitialized to zeros. 用来标识第step步时游戏是否结束，用来重置RNN状态
+        :param available_actions: (torch.Tensor) denotes which actions are available to agent 这个应该是每个Agent来说可用的动作有哪些，用于限制智能体能够选择的动作，避免选择不合理的动作
+                                                              (if None, all actions available) todo 这个动作从哪里来的
+        :param active_masks: (torch.Tensor) denotes whether an agent is active or dead. 用来标识第step步时智能体是否还活着 todo 和mask的差别
 
         :return action_log_probs: (torch.Tensor) log probabilities of the input actions.
         :return dist_entropy: (torch.Tensor) action distribution entropy for the given inputs.
         """
+        # 确认并转换训练数据的类型
         obs = check(obs).to(**self.tpdv)
         rnn_states = check(rnn_states).to(**self.tpdv)
         action = check(action).to(**self.tpdv)
@@ -106,8 +107,10 @@ class R_Actor(nn.Module):
         if active_masks is not None:
             active_masks = check(active_masks).to(**self.tpdv)
 
+        # 提取特征
         actor_features = self.base(obs)
 
+        # 如果有循环神经网络，则结合历史状态提取状态特征
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
             actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
 

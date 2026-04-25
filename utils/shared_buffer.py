@@ -22,6 +22,7 @@ class SharedReplayBuffer(object):
     """
 
     def __init__(self, args, num_agents, obs_space, cent_obs_space, act_space):
+        # todo 以下超参数的作用
         self.episode_length = args.episode_length
         self.n_rollout_threads = args.n_rollout_threads
         self.hidden_size = args.hidden_size
@@ -29,8 +30,8 @@ class SharedReplayBuffer(object):
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
         self._use_gae = args.use_gae
-        self._use_popart = args.use_popart
-        self._use_valuenorm = args.use_valuenorm
+        self._use_popart = args.use_popart # 是否使用过了一种可以训练的归一化方式对数值进行归一化
+        self._use_valuenorm = args.use_valuenorm # 是否使用了一种手动计算的归一化方式对数值进行归一化
         self._use_proper_time_limits = args.use_proper_time_limits
 
         obs_shape = get_shape_from_obs_space(obs_space)
@@ -71,7 +72,7 @@ class SharedReplayBuffer(object):
             (self.episode_length, self.n_rollout_threads, num_agents, 1), dtype=np.float32)
 
         self.masks = np.ones((self.episode_length + 1, self.n_rollout_threads, num_agents, 1), dtype=np.float32)
-        self.bad_masks = np.ones_like(self.masks)
+        self.bad_masks = np.ones_like(self.masks) # 这个动作是干啥的 todo 根据查询，这个价值应该是表示 0 = 因最大步数截断，1 = 真实终止
         self.active_masks = np.ones_like(self.masks)
 
         self.step = 0
@@ -168,41 +169,54 @@ class SharedReplayBuffer(object):
     def compute_returns(self, next_value, value_normalizer=None):
         """
         Compute returns either as discounted sum of rewards, or using GAE.
-        :param next_value: (np.ndarray) value predictions for the step after the last episode step.
+        :param next_value: (np.ndarray) value predictions for the step after the last episode step. 最后一个obs的价值
         :param value_normalizer: (PopArt) If not None, PopArt value normalizer instance.
         """
-        if self._use_proper_time_limits:
-            if self._use_gae:
-                self.value_preds[-1] = next_value
+        if self._use_proper_time_limits: # todo 这个是干嘛的？
+            if self._use_gae: # 使用类似ppo的历史轨迹累计回报的计算方式
+                self.value_preds[-1] = next_value # 更新最后一个obs的价值
                 gae = 0
+                # 从最后一步逆序遍历
                 for step in reversed(range(self.rewards.shape[0])):
-                    if self._use_popart or self._use_valuenorm:
+                    if self._use_popart or self._use_valuenorm: # 判断是否使用了归一化
                         # step + 1
+                        # 如果使用了归一化，则必须将价值先还原回演示的分数
+                        # self.value_preds[step + 1]) * self.masks[step + 1]：表示如果下一个状态是结束的，那么下一个状态、动作的最大价值为0
+                        # self.rewards[step] + self.gamma * value_normalizer.denormalize(self.value_preds[step + 1]) * self.masks[step + 1]：计算bellman价值
+                        # - value_normalizer.denormalize(self.value_preds[step])：类似于得到当前动作状态价值与预测的价值之间的差值，如果为正则说明动作更好，可以往该动作偏移
                         delta = self.rewards[step] + self.gamma * value_normalizer.denormalize(
                             self.value_preds[step + 1]) * self.masks[step + 1] \
                                 - value_normalizer.denormalize(self.value_preds[step])
+                        # 更新轨迹累计优势，如果下一步是结束，那么历史累计优势则归零，重新计算
                         gae = delta + self.gamma * self.gae_lambda * gae * self.masks[step + 1]
-                        gae = gae * self.bad_masks[step + 1]
-                        self.returns[step] = gae + value_normalizer.denormalize(self.value_preds[step])
+                        gae = gae * self.bad_masks[step + 1] # todo
+                        self.returns[step] = gae + value_normalizer.denormalize(self.value_preds[step]) # 将历史累计优势+当前的预测的状态动作价值等于回报，并存储到returns中
                     else:
+                        # 没有归一化则基本一一样，只是少了逆归一化的一步
                         delta = self.rewards[step] + self.gamma * self.value_preds[step + 1] * self.masks[step + 1] - \
                                 self.value_preds[step]
                         gae = delta + self.gamma * self.gae_lambda * self.masks[step + 1] * gae
                         gae = gae * self.bad_masks[step + 1]
                         self.returns[step] = gae + self.value_preds[step]
             else:
-                self.returns[-1] = next_value
-                for step in reversed(range(self.rewards.shape[0])):
-                    if self._use_popart or self._use_valuenorm:
+                self.returns[-1] = next_value # 更新最新一步的obs价值
+                for step in reversed(range(self.rewards.shape[0])): # 逆序遍历
+                    if self._use_popart or self._use_valuenorm: # 是否使用了归一化
+                        # self.returns[step + 1] * self.gamma * self.masks[step + 1] + self.rewards[step]) * self.bad_masks[step + 1]：也是计算bellman价值，如果下一步是结束，那么下一个状态、动作的最大价值为0
+                        # 如果是因为最大步数截断，那么就不用bellman来计算当前步的价值，而是直接采用模型预测的值 
+                        # 因为当前计算远一步step时，还没有step+1，所以只能用评价模型预测的值来替代
+                        # 具体看md文档
                         self.returns[step] = (self.returns[step + 1] * self.gamma * self.masks[step + 1] + self.rewards[
                             step]) * self.bad_masks[step + 1] \
                                              + (1 - self.bad_masks[step + 1]) * value_normalizer.denormalize(
                             self.value_preds[step])
                     else:
+                        # 具体看上面，不同就只有顾一化的不同
                         self.returns[step] = (self.returns[step + 1] * self.gamma * self.masks[step + 1] + self.rewards[
                             step]) * self.bad_masks[step + 1] \
                                              + (1 - self.bad_masks[step + 1]) * self.value_preds[step]
         else:
+            # 和上面的流程基本一致，就是不考虑游戏的最大步数导致的游戏终止，简单
             if self._use_gae:
                 self.value_preds[-1] = next_value
                 gae = 0
@@ -385,14 +399,15 @@ class SharedReplayBuffer(object):
     def recurrent_generator(self, advantages, num_mini_batch, data_chunk_length):
         """
         Yield training data for chunked RNN training.
-        :param advantages: (np.ndarray) advantage estimates.
-        :param num_mini_batch: (int) number of minibatches to split the batch into.
-        :param data_chunk_length: (int) length of sequence chunks with which to train RNN.
+        :param advantages: (np.ndarray) advantage estimates. 计算出来的优势轨迹
+        :param num_mini_batch: (int) number of minibatches to split the batch into. 最小的训练batch
+        :param data_chunk_length: (int) length of sequence chunks with which to train RNN. 对于RNN网络的记忆长度 todo
         """
+        # 生命周期步数、并行环境数、有多少个agents
         episode_length, n_rollout_threads, num_agents = self.rewards.shape[0:3]
-        batch_size = n_rollout_threads * episode_length * num_agents
-        data_chunks = batch_size // data_chunk_length  # [C=r*T*M/L]
-        mini_batch_size = data_chunks // num_mini_batch
+        batch_size = n_rollout_threads * episode_length * num_agents # 得到总的数据数
+        data_chunks = batch_size // data_chunk_length  # [C=r*T*M/L] 得到有多少个训练数据块 todo
+        mini_batch_size = data_chunks // num_mini_batch # 每个训练batch中有多少个训练数据块
 
         rand = torch.randperm(data_chunks).numpy()
         sampler = [rand[i * mini_batch_size:(i + 1) * mini_batch_size] for i in range(num_mini_batch)]

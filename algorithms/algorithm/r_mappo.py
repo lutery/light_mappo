@@ -32,8 +32,8 @@ class RMAPPO():
         self.policy = policy
 
         self.clip_param = args.clip_param
-        self.ppo_epoch = args.ppo_epoch
-        self.num_mini_batch = args.num_mini_batch
+        self.ppo_epoch = args.ppo_epoch # ppo训练的大轮次
+        self.num_mini_batch = args.num_mini_batch # 每个训练的小batch训练了多少轮
         self.data_chunk_length = args.data_chunk_length
         self.value_loss_coef = args.value_loss_coef
         self.entropy_coef = args.entropy_coef
@@ -101,7 +101,7 @@ class RMAPPO():
 
     def ppo_update(self, sample, update_actor=True):
         """
-        Update actor and critic networks.
+        Update actor and critic networks. ppo训练的算法
         :param sample: (Tuple) contains data batch with which to update networks.
         :update_actor: (bool) whether to update actor network.
 
@@ -112,10 +112,12 @@ class RMAPPO():
         :return actor_grad_norm: (torch.Tensor) gradient norm from actor update.
         :return imp_weights: (torch.Tensor) importance sampling weights.
         """
+        # 从sample解压出本轮训练的采集的数据
         share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
         value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
         adv_targ, available_actions_batch = sample
 
+        # 校验并转换训练数据
         old_action_log_probs_batch = check(old_action_log_probs_batch).to(**self.tpdv)
         adv_targ = check(adv_targ).to(**self.tpdv)
         value_preds_batch = check(value_preds_batch).to(**self.tpdv)
@@ -177,21 +179,26 @@ class RMAPPO():
     def train(self, buffer, update_actor=True):
         """
         Perform a training update using minibatch GD.
-        :param buffer: (SharedReplayBuffer) buffer containing training data.
-        :param update_actor: (bool) whether to update actor network.
+        :param buffer: (SharedReplayBuffer) buffer containing training data. 共享充放缓冲区 todo SharedReplayBuffer有啥特点？
+        :param update_actor: (bool) whether to update actor network. 是否更新动作网络，应该是为了控制训练的网络，更好的更新权重
 
         :return train_info: (dict) contains information regarding training update (e.g. loss, grad norms, etc).
         """
+        # 如果使用了归一化，那么需要将模型预测的价值恢复到原始的分布
+        # 然后才能计算优势函数
         if self._use_popart or self._use_valuenorm:
             advantages = buffer.returns[:-1] - self.value_normalizer.denormalize(buffer.value_preds[:-1])
         else:
             advantages = buffer.returns[:-1] - buffer.value_preds[:-1]
+        # todo 移植的时候记得看下这边的shape
+        # 这里是为了排除掉智能体已经死完的记录，避免将死完的记录拉入统计，拉低平均值
         advantages_copy = advantages.copy()
         advantages_copy[buffer.active_masks[:-1] == 0.0] = np.nan
         mean_advantages = np.nanmean(advantages_copy)
         std_advantages = np.nanstd(advantages_copy)
         advantages = (advantages - mean_advantages) / (std_advantages + 1e-5)
 
+        # 训练的信息记录
         train_info = {}
 
         train_info['value_loss'] = 0
@@ -201,18 +208,22 @@ class RMAPPO():
         train_info['critic_grad_norm'] = 0
         train_info['ratio'] = 0
 
+        # 开启ppo的小轮次训练
         for _ in range(self.ppo_epoch):
+            # todo 注释3个不同的网络形式
             if self._use_recurrent_policy:
                 data_generator = buffer.recurrent_generator(advantages, self.num_mini_batch, self.data_chunk_length)
             elif self._use_naive_recurrent:
                 data_generator = buffer.naive_recurrent_generator(advantages, self.num_mini_batch)
             else:
                 data_generator = buffer.feed_forward_generator(advantages, self.num_mini_batch)
-
+            
+            # 遍历数据生成器
             for sample in data_generator:
                 value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights \
                     = self.ppo_update(sample, update_actor)
 
+                # 更新记录训练数据
                 train_info['value_loss'] += value_loss.item()
                 train_info['policy_loss'] += policy_loss.item()
                 train_info['dist_entropy'] += dist_entropy.item()
@@ -220,18 +231,26 @@ class RMAPPO():
                 train_info['critic_grad_norm'] += critic_grad_norm
                 train_info['ratio'] += imp_weights.mean()
 
+        # 记录训练的次数
         num_updates = self.ppo_epoch * self.num_mini_batch
 
+        # 计算平均训练信息
         for k in train_info.keys():
             train_info[k] /= num_updates
 
         return train_info
 
     def prep_training(self):
+        '''
+        将动作、评价网络设置训练模式
+        '''
         self.policy.actor.train()
         self.policy.critic.train()
 
     def prep_rollout(self):
+        '''
+        将动作、评价网络设置为eval状态
+        '''
         self.policy.actor.eval()
         self.policy.critic.eval()
 

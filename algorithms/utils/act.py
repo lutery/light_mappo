@@ -120,18 +120,18 @@ class ACTLayer(nn.Module):
     def evaluate_actions(self, x, action, available_actions=None, active_masks=None):
         """
         Compute log probability and entropy of given actions.
-        :param x: (torch.Tensor) input to network.
-        :param action: (torch.Tensor) actions whose entropy and log probability to evaluate.
-        :param available_actions: (torch.Tensor) denotes which actions are available to agent
-                                                              (if None, all actions available)
-        :param active_masks: (torch.Tensor) denotes whether an agent is active or dead.
+        :param x: (torch.Tensor) input to network. 经过特征提取后的观察
+        :param action: (torch.Tensor) actions whose entropy and log probability to evaluate. 与真实环境交互选择的动作
+        :param available_actions: (torch.Tensor) denotes which actions are available to agent 
+                                                              (if None, all actions available) 每个智能体能用的动作
+        :param active_masks: (torch.Tensor) denotes whether an agent is active or dead. 表示第step步时智能体是否还活着
 
-        :return action_log_probs: (torch.Tensor) log probabilities of the input actions.
+        :return action_log_probs: (torch.Tensor) log probabilities of the input actions. 
         :return dist_entropy: (torch.Tensor) action distribution entropy for the given inputs.
         """
-        if self.mixed_action:
-            a, b = action.split((2, 1), -1)
-            b = b.long()
+        if self.mixed_action: # 混合离散、连续动作
+            a, b = action.split((2, 1), -1) # -1 表示在最后一个维度上分割，2表示最后一个维度取前2个元素作为连续动作的值，1表示最后一个维度取后1个作为离散动作的值
+            b = b.long() 
             action = [a, b] 
             action_log_probs = [] 
             dist_entropy = []

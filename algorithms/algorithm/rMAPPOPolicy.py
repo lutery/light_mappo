@@ -102,8 +102,8 @@ class RMAPPOPolicy:
                          available_actions=None, active_masks=None):
         """
         Get action logprobs / entropy and value function predictions for actor update.
-        :param cent_obs (np.ndarray): centralized input to the critic.
-        :param obs (np.ndarray): local agent inputs to the actor.
+        :param cent_obs (np.ndarray): centralized input to the critic. 评价网络特有的共享obs，汇聚所有agent的obs
+        :param obs (np.ndarray): local agent inputs to the actor. 每个动作预测网络独立的输入obs
         :param rnn_states_actor: (np.ndarray) if actor is RNN, RNN states for actor.
         :param rnn_states_critic: (np.ndarray) if critic is RNN, RNN states for critic.
         :param action: (np.ndarray) actions whose log probabilites and entropy to compute.

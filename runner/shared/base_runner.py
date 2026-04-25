@@ -107,14 +107,18 @@ class Runner(object):
     def compute(self):
         """Calculate returns for the collected data."""
         self.trainer.prep_rollout()
+        # 这一步是计算采集数据最后一步时的环境价值
         next_values = self.trainer.policy.get_values(np.concatenate(self.buffer.share_obs[-1]),
                                                 np.concatenate(self.buffer.rnn_states_critic[-1]),
                                                 np.concatenate(self.buffer.masks[-1]))
+        # _t2n(next_values)：将模型从tensor转换为numpy 
+        # np.split 应该是按照采集的线程数进行切分后重新组装为batch数据 todo
         next_values = np.array(np.split(_t2n(next_values), self.n_rollout_threads))
+        # 更新采集数据的回报数据
         self.buffer.compute_returns(next_values, self.trainer.value_normalizer)
     
     def train(self):
-        """Train policies with data in buffer. """
+        """Train policies with data in buffer.利用缓冲区的数据训练策略 """
         self.trainer.prep_training()
         train_infos = self.trainer.train(self.buffer)      
         self.buffer.after_update()
