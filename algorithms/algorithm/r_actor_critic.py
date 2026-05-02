@@ -114,6 +114,9 @@ class R_Actor(nn.Module):
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
             actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
 
+        # 得到指定动作的log概率以及动作分布的熵。对于离散动作来说，action是一个整数，表示选择的离散动作的索引；
+        # 对于连续动作来说，action是一个实数向量，表示选择的连续动作的值；对于混合动作来说，action是一个包含离散动作和连续动作的向量。
+        # available_actions是一个布尔向量，表示每个动作是否可用；active_masks是一个布尔向量，表示每个智能体是否还活着。
         action_log_probs, dist_entropy = self.act.evaluate_actions(actor_features,
                                                                    action, available_actions,
                                                                    active_masks=

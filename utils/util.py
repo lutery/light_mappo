@@ -22,8 +22,23 @@ def update_linear_schedule(optimizer, epoch, total_num_epochs, initial_lr):
         param_group['lr'] = lr
 
 def huber_loss(e, d):
-    a = (abs(e) <= d).float()
-    b = (e > d).float()
+    '''
+    平滑平均绝对误差，Smooth L1 Loss
+    :param e: (torch.Tensor) error term
+    :param d: (float) delta threshold
+    :return: (torch.Tensor) Huber loss
+
+    当误差较小时（$|e| \le \delta$）：表现为 MSE（$e^2/2$）。
+    优点：函数曲线平滑，梯度随误差减小而减小，收敛更精细。
+    当误差较大时（$|e| > \delta$）：表现为 MAE 的变体（$\delta(|e| - \0.5\delta)$）。
+    优点：梯度固定为常数 $\delta$，不再随误差增大而增大。这能防止梯度爆炸，让模型对异常值（Outliers）不敏感。
+    '''
+    # e 是误差 (error)，通常是 预测值 - 真实值
+    # d 是阈值 (delta)，代码中通常设为 10.0 或 5.0
+    a = (abs(e) <= d).float() # a: 掩码，标记“小误差”区域 (|e| <= d) bool tensor。等价于1矩阵
+    b = (e > d).float() # # b: 掩码，标记“大误差”区域。 bool tensor 等价于1矩阵 这里可能有bug，因为如果是 -10，但是不大于d，会导致这个大误差被忽视，需要改为：(abs(e) > d).float() 或 b = 1.0 - a
+    # a*e**2/2 ：均方误差项，仅在“小误差”区域生效，通过a矩阵屏蔽大误差区域。
+    # b*d*(abs(e)-d/2) ：绝对误差项，仅在“大误差”区域生效，通过b矩阵屏蔽小误差区域 todo 这个公式是？
     return a*e**2/2 + b*d*(abs(e)-d/2)
 
 def mse_loss(e):

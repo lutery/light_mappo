@@ -43,11 +43,11 @@ class RMAPPO():
         self._use_recurrent_policy = args.use_recurrent_policy
         self._use_naive_recurrent = args.use_naive_recurrent_policy
         self._use_max_grad_norm = args.use_max_grad_norm
-        self._use_clipped_value_loss = args.use_clipped_value_loss
-        self._use_huber_loss = args.use_huber_loss
+        self._use_clipped_value_loss = args.use_clipped_value_loss # 是否裁剪价值损失
+        self._use_huber_loss = args.use_huber_loss # 是否使用 huber_loss,优势是用于在误差大时限制梯度幅度，防止模型崩溃
         self._use_popart = args.use_popart
         self._use_valuenorm = args.use_valuenorm
-        self._use_value_active_masks = args.use_value_active_masks
+        self._use_value_active_masks = args.use_value_active_masks # 这个是决定对于损失计算来说，是否要屏蔽掉已经死亡的智能体的损失，避免被死亡智能体的损失拉低平均值
         self._use_policy_active_masks = args.use_policy_active_masks
 
         assert (self._use_popart and self._use_valuenorm) == False, (
@@ -63,23 +63,25 @@ class RMAPPO():
     def cal_value_loss(self, values, value_preds_batch, return_batch, active_masks_batch):
         """
         Calculate value function loss.
-        :param values: (torch.Tensor) value function predictions.
+        :param values: (torch.Tensor) value function predictions. 
         :param value_preds_batch: (torch.Tensor) "old" value  predictions from data batch (used for value clip loss)
         :param return_batch: (torch.Tensor) reward to go returns.
         :param active_masks_batch: (torch.Tensor) denotes if agent is active or dead at a given timesep.
 
         :return value_loss: (torch.Tensor) value function loss.
         """
+        # 这里通过裁剪的方式，避免新的预测价值和旧的价值偏差过大
         value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(-self.clip_param,
                                                                                     self.clip_param)
-        if self._use_popart or self._use_valuenorm:
+        if self._use_popart or self._use_valuenorm: # 是否使用了模型归一化或者者值函数归一化，如果使用了，后续计算都要添加上归一化，统一计算
             self.value_normalizer.update(return_batch)
-            error_clipped = self.value_normalizer.normalize(return_batch) - value_pred_clipped
-            error_original = self.value_normalizer.normalize(return_batch) - values
+            error_clipped = self.value_normalizer.normalize(return_batch) - value_pred_clipped # 计算回报和裁剪预测的误差
+            error_original = self.value_normalizer.normalize(return_batch) - values # 计算回报和原始预测的误差
         else:
-            error_clipped = return_batch - value_pred_clipped
-            error_original = return_batch - values
+            error_clipped = return_batch - value_pred_clipped # 同上只是没有归一化
+            error_original = return_batch - values # 同上只是没有归一化
 
+        # 计算损失
         if self._use_huber_loss:
             value_loss_clipped = huber_loss(error_clipped, self.huber_delta)
             value_loss_original = huber_loss(error_original, self.huber_delta)
@@ -87,6 +89,7 @@ class RMAPPO():
             value_loss_clipped = mse_loss(error_clipped)
             value_loss_original = mse_loss(error_original)
 
+        # 裁剪损失
         if self._use_clipped_value_loss:
             value_loss = torch.max(value_loss_original, value_loss_clipped)
         else:
@@ -113,6 +116,7 @@ class RMAPPO():
         :return imp_weights: (torch.Tensor) importance sampling weights.
         """
         # 从sample解压出本轮训练的采集的数据
+        # todo active_masks_batch事怎么来的
         share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
         value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
         adv_targ, available_actions_batch = sample
@@ -125,6 +129,8 @@ class RMAPPO():
         active_masks_batch = check(active_masks_batch).to(**self.tpdv)
 
         # Reshape to do in a single forward pass for all steps
+        # 根据本次的采样，输入到动作网络和评价网络中，得到预测的价值、预测的动作以及对应的log概率，以及更新后的动作网络的RNN状态和更新后的值函数网络的RNN状态
+        # 得到预测的价值、返回执行动作对应的log概率，以及动作分布的熵。这个函数主要用于在训练过程中评估智能体选择的动作的log概率和动作分布的熵，以便进行策略优化。
         values, action_log_probs, dist_entropy = self.policy.evaluate_actions(share_obs_batch,
                                                                               obs_batch,
                                                                               rnn_states_batch,
@@ -133,34 +139,41 @@ class RMAPPO():
                                                                               masks_batch,
                                                                               available_actions_batch,
                                                                               active_masks_batch)
-        # actor update
+        # actor update ppo特有的ratio，因为是log所以可以用减法替代除法
         imp_weights = torch.exp(action_log_probs - old_action_log_probs_batch)
 
-        surr1 = imp_weights * adv_targ
+        surr1 = imp_weights * adv_targ # 这里的adv_targ是经过归一化处理的优势函数值，表示当前动作相对于平均水平的优势程度。这个值越大，说明当前动作越好；这个值越小，说明当前动作越差。
         surr2 = torch.clamp(imp_weights, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ
 
-        if self._use_policy_active_masks:
+        # torch.min(surr1, surr2) = 取两者的最小值（这是 PPO 的精髓，保证策略更新是保守的、单调的）
+        # 因为 PyTorch 优化器是做梯度下降（最小化 Loss），而 PPO 的目标是最大化期望回报，所以加负号把“最大化”变成“最小化”。
+        if self._use_policy_active_masks: # 只计算“存活”智能体的平均 Loss，避免被“死亡”智能体的 Loss 拉低平均值，最主要这里是并行环境，所以在并行转换中有些智能体已经死亡了，这些智能体的 Loss 是没有意义的，所以需要排除掉这些智能体的 Loss。
             policy_action_loss = (-torch.sum(torch.min(surr1, surr2),
                                              dim=-1,
                                              keepdim=True) * active_masks_batch).sum() / active_masks_batch.sum()
         else:
+            
             policy_action_loss = -torch.sum(torch.min(surr1, surr2), dim=-1, keepdim=True).mean()
 
         policy_loss = policy_action_loss
 
         self.policy.actor_optimizer.zero_grad()
 
-        if update_actor:
+        if update_actor: # 本次更新是否更新动作网络，如果不更新动作网络，那么就不计算动作网络的Loss，也不进行反向传播和优化器更新，这样就可以只更新值函数网络了。
             (policy_loss - dist_entropy * self.entropy_coef).backward()
 
-        if self._use_max_grad_norm:
+        if self._use_max_grad_norm: # 是否使用最大梯度裁剪，如果使用了，那么就对动作网络的参数进行梯度裁剪，限制最大梯度范数为self.max_grad_norm，这样可以避免梯度爆炸的问题。
             actor_grad_norm = nn.utils.clip_grad_norm_(self.policy.actor.parameters(), self.max_grad_norm)
         else:
-            actor_grad_norm = get_gard_norm(self.policy.actor.parameters())
+            actor_grad_norm = get_gard_norm(self.policy.actor.parameters()) # 这里仅计算，不做梯度裁剪
+        # actor_grad_norm仅做监控
 
         self.policy.actor_optimizer.step()
 
         # critic update
+        # values：新 Critic 对当前状态的预测
+        # value_preds_batch: 旧 Critic 对当前状态的预测
+        # return_batch:目标价值（Ground Truth）
         value_loss = self.cal_value_loss(values, value_preds_batch, return_batch, active_masks_batch)
 
         self.policy.critic_optimizer.zero_grad()
@@ -174,6 +187,7 @@ class RMAPPO():
 
         self.policy.critic_optimizer.step()
 
+        # 这些值返回回去都是要监控的，记录到 Tensorboard 里面去的，方便后续分析训练过程中的情况的。
         return value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights
 
     def train(self, buffer, update_actor=True):

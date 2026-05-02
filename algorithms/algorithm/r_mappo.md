@@ -142,3 +142,73 @@ PPO 中广泛使用优势标准化。不标准化时：
 ## 5. 一句话总结
 
 `active_masks` 标记每个智能体是否还活着，这段代码利用它**只用存活智能体的优势值计算均值和标准差**做标准化，防止死亡智能体的无意义值污染统计量。这是 MARL 中处理智能体异步死亡时的标准做法。
+
+
+
+-------------
+
+
+
+这三个变量是 **Critic（价值网络）更新** 过程中最核心的三个概念。简单来说，它们分别代表了 **“现在的预测”**、**“过去的预测”** 和 **“真实的目标”**。
+
+---
+
+### 1. 核心区别一览表
+
+| 变量名 | 含义 | 来源 | 对应数学符号 | 作用 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`values`** | **新** Critic 对当前状态的预测 | **实时计算**：`self.policy.evaluate_actions(...)` | $V_{new}(s)$ | 代表更新后的网络认为这个状态值多少钱。 |
+| **`value_preds_batch`** | **旧** Critic 对当前状态的预测 | **Buffer 读取**：采样时存入，训练时取出 | $V_{old}(s)$ | 用于 **Clipping（裁剪）**，防止 Critic 更新幅度过大。 |
+| **`return_batch`** | **目标价值**（Ground Truth） | **Buffer 读取**：由 GAE 或 N-step 计算得出 | $R$ 或 $V_{target}$ | 这是网络需要去拟合的“标准答案”。 |
+
+---
+
+### 2. 详细来源与作用
+
+#### (1) `values`（新预测值）
+*   **怎么来的**：在 `ppo_update` 函数中，将当前 batch 的观测数据输入到 **当前的** Critic 网络中计算得出。
+    ```python
+    # r_mappo.py 第 126 行
+    values, ... = self.policy.evaluate_actions(share_obs_batch, ...)
+    ```
+*   **是什么**：这是**更新后**的网络参数对状态 $s$ 的价值估计。
+
+#### (2) `value_preds_batch`（旧预测值）
+*   **怎么来的**：在 `collect`（采样）阶段，环境交互时当时的 Critic 网络输出的值，被保存在 `buffer` 中。训练时从 `sample` 中取出。
+*   **是什么**：这是**采样时**（更新前）的网络参数对状态 $s$ 的价值估计。
+*   **为什么要用它**：PPO 为了防止 Critic 更新过快（导致价值估计崩溃），引入了 **Clipped Value Loss**。它要求新的预测值 `values` 不能偏离旧的预测值 `value_preds_batch` 太远。
+
+#### (3) `return_batch`（目标回报）
+*   **怎么来的**：在 `buffer.compute_returns` 中计算。通常使用 **GAE (Generalized Advantage Estimation)** 或 **Discounted Return**。
+    *   公式逻辑：$R_t = r_t + \gamma V(s_{t+1})$
+*   **是什么**：这是智能体实际获得的**累积奖励**。它是 Critic 网络试图逼近的**真实值**。
+
+---
+
+### 3. 它们如何配合计算 Loss？
+
+在 `cal_value_loss` 函数中（`r_mappo.py` 第 63-100 行），这三个变量共同构成了 PPO 的 **Clipped Value Loss**：
+
+```python
+# 1. 计算裁剪后的预测值 (Clipped Value)
+# 限制 values 不能偏离 value_preds_batch 超过 clip_param (例如 0.2)
+value_pred_clipped = value_preds_batch + (values - value_preds_batch).clamp(-self.clip_param, self.clip_param)
+
+# 2. 计算两个误差
+# 误差 1：新预测值与目标的差距（原始 Loss）
+error_original = return_batch - values 
+# 误差 2：裁剪后的预测值与目标的差距（裁剪 Loss）
+error_clipped = return_batch - value_pred_clipped
+
+# 3. 取最大值作为最终 Loss
+# 这意味着：如果新预测值偏离太远（超过了 clip 范围），Loss 就不再减小，从而阻止网络继续朝那个方向大幅更新。
+value_loss = torch.max(error_original**2, error_clipped**2).mean()
+```
+
+### 4. 总结
+
+*   **`return_batch`** 是**靶心**（我们要打的地方）。
+*   **`values`** 是**现在的子弹**（我们刚才打出的位置）。
+*   **`value_preds_batch`** 是**上一发子弹**（限制我们这次不能偏离上一发太远）。
+
+通过这种机制，MAPPO 保证了 Critic 网络的更新是**平滑且稳定**的，避免了价值估计的剧烈震荡。

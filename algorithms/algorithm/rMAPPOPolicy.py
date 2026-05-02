@@ -116,6 +116,7 @@ class RMAPPOPolicy:
         :return action_log_probs: (torch.Tensor) log probabilities of the input actions.
         :return dist_entropy: (torch.Tensor) action distribution entropy for the given inputs.
         """
+        # 首先根据输入的状态和动作预测动作的log概率以及动作分布的熵。这个函数主要用于在训练过程中评估智能体选择的动作的log概率和动作分布的熵，以便进行策略优化。
         action_log_probs, dist_entropy = self.actor.evaluate_actions(obs,
                                                                      rnn_states_actor,
                                                                      action,
@@ -123,7 +124,10 @@ class RMAPPOPolicy:
                                                                      available_actions,
                                                                      active_masks)
 
+        # 评价网络根据输入的状态预测值函数值。这个函数主要用于在训练过程中评估智能体选择的动作的log概率和动作分布的熵，以便进行策略优化。
+        # 评价的输入状态是所有的agent的状态汇聚，这样就可以全局得到一个值函数值了。这个值函数值是全局的，包含了所有agent的信息的，这样就可以更好地评估每个agent的动作对全局的影响了。
         values, _ = self.critic(cent_obs, rnn_states_critic, masks)
+        # 返回预测的价值、输入动作的log概率以及动作分布的熵。这个函数主要用于在训练过程中评估智能体选择的动作的log概率和动作分布的熵，以便进行策略优化。
         return values, action_log_probs, dist_entropy
 
     def act(self, obs, rnn_states_actor, masks, available_actions=None, deterministic=False):
